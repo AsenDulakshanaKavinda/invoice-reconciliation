@@ -11,8 +11,6 @@ import (
 
 )
 
-
-
 const (
 	SchemaVersion       = "1.0.0"
 	EventInvoiceIngested = "invoice.ingested"
@@ -60,4 +58,3 @@ type EventPublisher interface {
 }
 
 
-func NewEventPublisher()
