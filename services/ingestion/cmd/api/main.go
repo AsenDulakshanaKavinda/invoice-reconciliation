@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"ingestion/internal/events"
 	"ingestion/internal/routes"
 	"ingestion/internal/storage"
@@ -12,6 +13,8 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+
+	"github.com/joho/godotenv"
 )
 
 func main() {
@@ -21,6 +24,10 @@ func main() {
 		syscall.SIGTERM,
 	)
 	defer stop()
+
+    if err := godotenv.Load(); err != nil {
+        log.Fatal("Error loading .env file:", err)
+    }
 
 	// Initialize MinIO.
 	store, err := storage.NewMinioStore(
@@ -100,4 +107,8 @@ func main() {
 	}
 
 	log.Println("Ingestion API stopped")
+}
+
+func main01() {
+    fmt.Println(os.Getenv("MINIO_ENDPOINT"))
 }
