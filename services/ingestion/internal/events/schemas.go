@@ -1,4 +1,3 @@
-
 package events
 
 import (
@@ -6,13 +5,10 @@ import (
 	"crypto/tls"
 	"errors"
 	"time"
-
-	
-
 )
 
 const (
-	SchemaVersion       = "1.0.0"
+	SchemaVersion        = "1.0.0"
 	EventInvoiceIngested = "invoice.ingested"
 )
 
@@ -28,6 +24,7 @@ type RabbitMQConfig struct {
 	Exchange        string // e.g., "reconflow.events"
 	Queue           string // e.g., "reconflow.invoice.ingested"
 	DLXExchange     string // e.g., "reconflow.dlx"
+	DLQQueue        string // e.g., "reconflow.invoice.dlq"
 	DLQRoutingKey   string // e.g., "invoice.ingested.dlq"
 	RoutingKey      string // e.g., "invoice.ingested"
 	DeclareTopology bool   // True in dev/staging; false if IAM restricts topology edits
@@ -56,5 +53,3 @@ type EventPublisher interface {
 	Ping(ctx context.Context) error
 	Close() error
 }
-
-

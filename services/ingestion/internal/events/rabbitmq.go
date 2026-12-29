@@ -25,7 +25,6 @@
 // separation between byte durability and workflow orchestration.
 package events
 
-
 import (
 	"context"
 	"encoding/json"
@@ -68,7 +67,7 @@ func NewRabbitPublisher(cfg RabbitMQConfig) (EventPublisher, error) {
 	return p, nil
 }
 
-// connect establishes a connection to RabbitMQ, opens a channel, 
+// connect establishes a connection to RabbitMQ, opens a channel,
 // ensures the exchange and queue topology, and enables publisher confirms.
 func (p *rabbitPublisher) connect() error {
 	ampqCfg := amqp.Config{
@@ -109,46 +108,148 @@ func (p *rabbitPublisher) connect() error {
 	return nil
 }
 
-// ensureTopology declares the exchange and queue (if specified) in RabbitMQ.
+// ensureTopology declares the exchanges, queues, and bindings
+// required for invoice event publishing and dead-letter handling.
 func (p *rabbitPublisher) ensureTopology(ch *amqp.Channel) error {
+	// If topology management is disabled, only verify
+	// that the main exchange already exists.
 	if !p.cfg.DeclareTopology {
-		if err := ch.ExchangeDeclarePassive(p.cfg.Exchange, "topic", true, false, false, false, nil); err != nil {
-			return fmt.Errorf("%w: exchange check failed: %v", ErrBrokerUnavailable, err)
+		if err := ch.ExchangeDeclarePassive(
+			p.cfg.Exchange,
+			"topic",
+			true,
+			false,
+			false,
+			false,
+			nil,
+		); err != nil {
+			return fmt.Errorf(
+				"%w: exchange check failed: %v",
+				ErrBrokerUnavailable,
+				err,
+			)
 		}
+
 		return nil
 	}
 
+	// Declare main topic exchange.
+	if err := ch.ExchangeDeclare(
+		p.cfg.Exchange,
+		"topic",
+		true,
+		false,
+		false,
+		false,
+		nil,
+	); err != nil {
+		return fmt.Errorf(
+			"%w: declare exchange: %v",
+			ErrBrokerUnavailable,
+			err,
+		)
+	}
+
+	// Declare dead-letter topology when configured.
 	if p.cfg.DLXExchange != "" {
-		if err := ch.ExchangeDeclare(p.cfg.DLXExchange, "direct", true, false, false, false, nil); err != nil {
-			return fmt.Errorf("%w: declare dlx: %v", ErrBrokerUnavailable, err)
+		if p.cfg.DLQQueue == "" || p.cfg.DLQRoutingKey == "" {
+			return fmt.Errorf(
+				"%w: DLQ queue and routing key are required",
+				ErrInvalidPayload,
+			)
 		}
 
+		// Declare dead-letter exchange.
+		if err := ch.ExchangeDeclare(
+			p.cfg.DLXExchange,
+			"direct",
+			true,
+			false,
+			false,
+			false,
+			nil,
+		); err != nil {
+			return fmt.Errorf(
+				"%w: declare dlx: %v",
+				ErrBrokerUnavailable,
+				err,
+			)
+		}
+
+		// Declare dead-letter queue.
+		if _, err := ch.QueueDeclare(
+			p.cfg.DLQQueue,
+			true,
+			false,
+			false,
+			false,
+			nil,
+		); err != nil {
+			return fmt.Errorf(
+				"%w: declare dlq: %v",
+				ErrBrokerUnavailable,
+				err,
+			)
+		}
+
+		// Bind DLQ to dead-letter exchange.
+		if err := ch.QueueBind(
+			p.cfg.DLQQueue,
+			p.cfg.DLQRoutingKey,
+			p.cfg.DLXExchange,
+			false,
+			nil,
+		); err != nil {
+			return fmt.Errorf(
+				"%w: bind dlq: %v",
+				ErrBrokerUnavailable,
+				err,
+			)
+		}
 	}
 
-	if err := ch.ExchangeDeclare(p.cfg.Exchange, "topic", true, false, false, false, nil); err != nil {
-		return fmt.Errorf("%w: declare exchange: %v", ErrBrokerUnavailable, err)
-	}
-
+	// Declare main processing queue.
 	if p.cfg.Queue != "" {
 		args := amqp.Table{}
 
 		if p.cfg.DLXExchange != "" {
 			args["x-dead-letter-exchange"] = p.cfg.DLXExchange
-			if p.cfg.DLQRoutingKey != "" {
-				args["x-dead-letter-routing-key"] = p.cfg.DLQRoutingKey
-			}
+			args["x-dead-letter-routing-key"] = p.cfg.DLQRoutingKey
 		}
 
-		q, err := ch.QueueDeclare(p.cfg.Queue, true, false, false, false, args)
+		q, err := ch.QueueDeclare(
+			p.cfg.Queue,
+			true,  // durable
+			false, // auto-delete
+			false, // exclusive
+			false, // no-wait
+			args,
+		)
 		if err != nil {
-			return fmt.Errorf("%w: declare queue: %v", ErrBrokerUnavailable, err)
+			return fmt.Errorf(
+				"%w: declare queue: %v",
+				ErrBrokerUnavailable,
+				err,
+			)
 		}
-		if err := ch.QueueBind(q.Name, p.cfg.RoutingKey, p.cfg.Exchange, false, nil); err != nil {
-			return fmt.Errorf("%w: bind queue: %v", ErrBrokerUnavailable, err)
+
+		// Bind main queue to main exchange.
+		if err := ch.QueueBind(
+			q.Name,
+			p.cfg.RoutingKey,
+			p.cfg.Exchange,
+			false,
+			nil,
+		); err != nil {
+			return fmt.Errorf(
+				"%w: bind queue: %v",
+				ErrBrokerUnavailable,
+				err,
+			)
 		}
 	}
-	return nil
 
+	return nil
 }
 
 // PublishInvoiceIngested publishes an InvoiceIngestedEvent to RabbitMQ with mandatory routing.
@@ -246,7 +347,7 @@ func (p *rabbitPublisher) PublishInvoiceIngested(ctx context.Context, evt Invoic
 	}
 }
 
-// ensureConnectedWithBackoff checks if the publisher is connected to RabbitMQ, 
+// ensureConnectedWithBackoff checks if the publisher is connected to RabbitMQ,
 // and if not, attempts to reconnect with exponential backoff.
 func (p *rabbitPublisher) ensureConnectedWithBackoff(ctx context.Context) error {
 	if p.conn != nil && !p.conn.IsClosed() && p.ch != nil && !p.ch.IsClosed() {
