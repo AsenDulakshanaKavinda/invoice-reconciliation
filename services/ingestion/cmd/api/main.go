@@ -3,102 +3,101 @@ package main
 import (
 	"context"
 	"errors"
-    "fmt"
+	"ingestion/internal/events"
+	"ingestion/internal/routes"
+	"ingestion/internal/storage"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
-
-	"github.com/gin-gonic/gin"
-	_ "github.com/lib/pq"
 )
 
 func main() {
+	ctx, stop := signal.NotifyContext(
+		context.Background(),
+		os.Interrupt,
+		syscall.SIGTERM,
+	)
+	defer stop()
 
-    // Production mode
-    gin.SetMode(gin.DebugMode)
-
-
-	// Load Config
-	configs, err := config.LoadConfig("configs/config.yaml")
+	// Initialize MinIO.
+	store, err := storage.NewMinioStore(
+		ctx,
+		storage.MinIOConfig{
+			Endpoint:        os.Getenv("MINIO_ENDPOINT"),
+			Region:          os.Getenv("MINIO_REGION"),
+			AccessKeyID:     os.Getenv("MINIO_ACCESS_KEY"),
+			SecretAccessKey: os.Getenv("MINIO_SECRET_KEY"),
+			Bucket:          os.Getenv("MINIO_BUCKET"),
+			UseSSL:           false,
+			ForcePathStyle:   true,
+			AutoCreate:       true,
+			RequestTimeout:   30 * time.Second,
+		},
+	)
 	if err != nil {
-		log.Fatal(err)
+		log.Fatalf("initialize MinIO: %v", err)
 	}
 
-	// Load env variables
-	settings, err := config.LoadSettings()
+	// Initialize RabbitMQ.
+	publisher, err := events.NewRabbitPublisher(
+		events.RabbitMQConfig{
+			URI:             os.Getenv("RABBITMQ_URI"),
+			Exchange:        "reconflow.events",
+			Queue:           "reconflow.invoice.ingested",
+			DLXExchange:     "reconflow.dlx",
+			DLQQueue:        "reconflow.invoice.dlq",
+			DLQRoutingKey:   "invoice.ingested.dlq",
+			RoutingKey:      "invoice.ingested",
+			DeclareTopology: true,
+			Heartbeat:       10 * time.Second,
+			DialTimeout:     5 * time.Second,
+			PublishTimeout:  5 * time.Second,
+		},
+	)
 	if err != nil {
-		log.Fatal(err)
+		log.Fatalf("initialize RabbitMQ: %v", err)
 	}
 
-    // Initialize database connection
-    db, err := store.GetDB(*settings, *configs)
-	if err != nil {
-	    log.Fatal(err)
+	// Start HTTP server.
+	router := routes.SetupRouter(store, publisher)
+
+	server := &http.Server{
+		Addr:              ":8080",
+		Handler:           router,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      45 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
-    // Initialize router
-    router := routes.SetUpRouter(db, settings)
+	go func() {
+		log.Println("Ingestion API listening on :8080")
 
-    // Configure HTTP server
-    server := &http.Server{
-        Addr:         fmt.Sprintf(":%v", settings.Port),
-        Handler:      router,
-        ReadTimeout:  10 * time.Second,
-        WriteTimeout: 15 * time.Second,
-        IdleTimeout:  60 * time.Second,
-    }
+		if err := server.ListenAndServe(); err != nil &&
+			!errors.Is(err, http.ErrServerClosed) {
+			log.Printf("HTTP server error: %v", err)
+			stop()
+		}
+	}()
 
-    // Start server in a goroutine
-    go func() {
-        log.Printf("Server starting on :%v \n", settings.Port)
+	<-ctx.Done()
 
-        if err := server.ListenAndServe(); err != nil &&
-            !errors.Is(err, http.ErrServerClosed) {
-            log.Printf("Server error: %v", err)
-        }
-    }()
+	shutdownCtx, cancel := context.WithTimeout(
+		context.Background(),
+		15*time.Second,
+	)
+	defer cancel()
 
-    // Listen for termination signals
-    quit := make(chan os.Signal, 1)
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		log.Printf("HTTP shutdown: %v", err)
+	}
 
-    signal.Notify(
-        quit,
-        syscall.SIGINT,
-        syscall.SIGTERM,
-    )
+	if err := publisher.Close(); err != nil {
+		log.Printf("RabbitMQ shutdown: %v", err)
+	}
 
-    // Block until termination signal
-    sig := <-quit
-
-    log.Printf("Received signal: %v", sig)
-    log.Println("Shutting down server...")
-
-    // Give active requests time to finish
-    ctx, cancel := context.WithTimeout(
-        context.Background(),
-        30*time.Second,
-    )
-    defer cancel()
-
-    // Graceful shutdown
-    if err := server.Shutdown(ctx); err != nil {
-        log.Printf("Graceful shutdown failed: %v", err)
-
-        // Force shutdown if timeout exceeded
-        if err := server.Close(); err != nil {
-            log.Printf("Force shutdown failed: %v", err)
-        }
-    }
-
-    // Close database connection
-    if db != nil {
-        if err := db.Close(); err != nil {
-            log.Printf("Database close error: %v", err)
-        }
-    }
-
-    log.Println("Server stopped successfully")
+	log.Println("Ingestion API stopped")
 }

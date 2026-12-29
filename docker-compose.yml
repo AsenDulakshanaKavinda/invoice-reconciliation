@@ -6,8 +6,8 @@ services:
     container_name: invoice_postgres
     environment:
       POSTGRES_DB: invoice_audit_db
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgrespassword
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: 1234
     ports:
       - "5432:5432"
     volumes:
