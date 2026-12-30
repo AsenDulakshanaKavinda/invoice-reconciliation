@@ -50,6 +50,10 @@ class ERPReferenceRepository(BaseRepository):
         res = await self.session.execute(select(PurchaseOrder).where(PurchaseOrder.po_number == po_number))
         return res.scalar_one_or_none()
 
+    async def get_po_by_id(self, po_id: str) -> PurchaseOrder | None:
+        res = await self.session.execute(select(PurchaseOrder).where(PurchaseOrder.id == po_id))
+        return res.scalar_one_or_none()
+
     async def list_po_lines(self, po_id: UUID) -> Sequence[POLineItem]:
         res = await self.session.execute(
             select(POLineItem).where(POLineItem.po_id == po_id).order_by(POLineItem.line_number)
@@ -257,3 +261,19 @@ class ReconFlowRepository(BaseRepository):
         self.invoices = InvoiceRepository(session)
         self.reconciliation = ReconciliationRepository(session)
         self.ops = OpsAuditRepository(session)
+
+
+"""
+use - 
+repo = ReconFlowRepository(session)
+po = await repo.erp.get_po_by_number("PO-88410")
+await repo.invoices.transition_status(invoice_id, audit_run_id, "PROCESSING", reason="Worker claimed")
+await repo.ops.append_audit_log(
+    audit_run_id=audit_run_id,
+    entity_type="INVOICE",
+    entity_id=invoice_id,
+    actor_type="SYSTEM",
+    actor_id=None,
+    action="THREE_WAY_MATCH_STARTED",
+)
+"""
