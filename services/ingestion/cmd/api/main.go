@@ -25,9 +25,9 @@ func main() {
 	)
 	defer stop()
 
-    if err := godotenv.Load(); err != nil {
-        log.Fatal("Error loading .env file:", err)
-    }
+	if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Fatal("Error loading .env file:", err)
+	}
 
 	// Initialize MinIO.
 	store, err := storage.NewMinioStore(
@@ -38,10 +38,10 @@ func main() {
 			AccessKeyID:     os.Getenv("MINIO_ACCESS_KEY"),
 			SecretAccessKey: os.Getenv("MINIO_SECRET_KEY"),
 			Bucket:          os.Getenv("MINIO_BUCKET"),
-			UseSSL:           false,
-			ForcePathStyle:   true,
-			AutoCreate:       true,
-			RequestTimeout:   30 * time.Second,
+			UseSSL:          false,
+			ForcePathStyle:  true,
+			AutoCreate:      true,
+			RequestTimeout:  30 * time.Second,
 		},
 	)
 	if err != nil {
@@ -110,5 +110,5 @@ func main() {
 }
 
 func main01() {
-    fmt.Println(os.Getenv("MINIO_ENDPOINT"))
+	fmt.Println(os.Getenv("MINIO_ENDPOINT"))
 }

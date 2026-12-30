@@ -1,61 +1,125 @@
+
 name: invoice-audit
 
 services:
   postgres:
-    image: postgres:17.10  
+    image: postgres:17.10
     container_name: invoice_postgres
+    restart: unless-stopped
     environment:
       POSTGRES_DB: invoice_audit_db
       POSTGRES_USER: admin
-      POSTGRES_PASSWORD: 1234
+      POSTGRES_PASSWORD: "1234"
     ports:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d invoice_audit_db"]
+      test: ["CMD-SHELL", "pg_isready -U admin -d invoice_audit_db"]
       interval: 5s
       timeout: 3s
       retries: 10
+    networks:
+      - app_network
 
   rabbitmq:
     image: rabbitmq:3-management-alpine
     container_name: invoice_rabbitmq
+    restart: unless-stopped
     ports:
-      - "5672:5672"     # AMQP
-      - "15672:15672"   # Management UI
+      - "5672:5672"
+      - "15672:15672"
     environment:
       RABBITMQ_DEFAULT_USER: guest
       RABBITMQ_DEFAULT_PASS: guest
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - app_network
 
   minio:
-    image: cgr.dev/chainguard/minio:latest
+    image: quay.io/minio/aistor/minio:latest
     container_name: invoice_minio
+    restart: unless-stopped
     command: server /data --console-address ":9001"
-    # Dev only: running as root guarantees the named volume is writable.
-    user: "0:0"
     ports:
-      - "9000:9000"     # S3 API (presigned URLs point here)
-      - "9001:9001"     # Web console
+      - "9000:9000"
+      - "9001:9001"
     environment:
       MINIO_ROOT_USER: minioadmin
       MINIO_ROOT_PASSWORD: minioadminpassword
-      MINIO_SERVER_URL: "http://localhost:9000"
-      # The upload page is served by the Go backend on :8080, and the browser
-      # PUTs to MinIO on :9000, so MinIO must allow that origin.
+      MINIO_SERVER_URL: http://localhost:9000
       MINIO_API_CORS_ALLOW_ORIGIN: "http://localhost:8080,http://127.0.0.1:8080"
     volumes:
       - minio_data:/data
+    networks:
+      - app_network
 
-  # Not used by the upload flow yet; reserved for the audit workflow.
-  temporal:
-    image: temporalio/auto-setup:latest
-    container_name: invoice_temporal
-    command: ["server", "start-dev", "--ip", "0.0.0.0", "--ui-port", "8233"]
+  ingestion:
+    build:
+      context: ./services/ingestion
+      dockerfile: Dockerfile
+    container_name: invoice_ingestion
+    restart: unless-stopped
     ports:
-      - "7233:7233"     # gRPC
-      - "8233:8233"     # Web UI
+      - "8080:8080"
+    environment:
+      MINIO_ENDPOINT: minio:9000
+      MINIO_REGION: us-east-1
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadminpassword
+      MINIO_BUCKET: invoices-raw
+      MINIO_USE_SSL: "false"
+
+      RABBITMQ_URI: amqp://guest:guest@rabbitmq:5672/
+
+      DATABASE_URL: postgres://admin:1234@postgres:5432/invoice_audit_db?sslmode=disable
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_started
+    networks:
+      - app_network
+
+  temporal:
+    image: temporalio/temporal:latest
+    container_name: invoice_temporal
+    restart: unless-stopped
+    command: server start-dev --ip 0.0.0.0 --ui-port 8233
+    ports:
+      - "7233:7233"
+      - "8233:8233"
+    networks:
+      - app_network
+
+  pgadmin:
+    image: dpage/pgadmin4:9.16
+    container_name: pgadmin_ui
+    restart: unless-stopped
+    ports:
+      - "5050:80"
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@example.com
+      PGADMIN_DEFAULT_PASSWORD: admin
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - app_network
+
+networks:
+  app_network:
+    driver: bridge
 
 volumes:
   postgres_data:
+  rabbitmq_data:
   minio_data:
